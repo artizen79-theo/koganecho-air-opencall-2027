@@ -9,7 +9,7 @@
   const CONFIG = (typeof window.OPENCALL_CONFIG === 'object' && window.OPENCALL_CONFIG) || {};
   const GAS_URL = typeof CONFIG.gasUrl === 'string' && CONFIG.gasUrl.indexOf('PASTE_') !== 0 ? CONFIG.gasUrl : null;
 
-    const OPEN_AT = Date.parse('2026-12-06T00:00:00+09:00');
+  const OPEN_AT = Date.parse('2026-12-06T00:00:00+09:00');
   const CLOSE_AT = Date.parse('2027-01-06T18:00:00+09:00');
   const CHUNK_SIZE = 4 * 1024 * 1024; // 4MB (Drive 요구치 256KB 배수)
   const DRAFT_KEY = 'kair2027_draft_v1';
@@ -23,7 +23,7 @@
   const STR = {
     ja: {
       monthNames: ['1月', '2月', '3月', '4月', '5月', '6月', '7月', '8月', '9月', '10月', '11月', '12月'],
-      monthLabel: (y, m, i) => y + '年' + m + '月（' + (i + 1) + 'か月目）',2026-12-06T00:00:00+09:00
+      monthLabel: (y, m, i) => y + '年' + m + '月（' + (i + 1) + 'か月目）',
       monthlyHint: '入居希望日に応じた月が表示されます（Step 2 で入居希望日を選択してください）。',
       statusBefore: '受付開始前です — 2026年12月6日(日) 0:00 JST に受付を開始します。',
       statusOpen: (d, h) => '受付中 — 締切（2027年1月6日(水) 18:00 JST）まで あと ' + d + '日 ' + h + '時間',
@@ -178,6 +178,7 @@
   const pageLoadedAt = Date.now();
   let currentStep = 1;
   let maxStepReached = 1;
+  let serverTimeOffset = 0;
   let windowState = null;      // 'before' | 'open' | 'closed'
   let submission = null;       // 진행 중 제출 상태 (localStorage 복원)
   let submissionFinished = false;
@@ -185,18 +186,8 @@
   /* ============================================================
    * Window status (JST) — client clock first, then server check
    * ============================================================ */
-  function isPreviewMode() {
-    try {
-      const q = new URLSearchParams(location.search);
-      if (q.get('preview') === '1' || q.get('preview') === 'true') return true;
-      if (localStorage.getItem('kair2027_preview') === '1') return true;
-    } catch (e) { /* noop */ }
-    return false;
-  }
-
   function clientWindowState() {
-    if (isPreviewMode()) return 'open';
-    const now = Date.now();
+    const now = Date.now() + serverTimeOffset;
     if (now < OPEN_AT) return 'before';
     if (now > CLOSE_AT) return 'closed';
     return 'open';
@@ -205,7 +196,7 @@
   function renderStatusBadge(state) {
     const badge = $('#statusBadge');
     if (!badge) return;
-    const now = Date.now();
+    const now = Date.now() + serverTimeOffset;
     badge.classList.remove('is-open', 'is-closed');
     if (state === 'open') {
       badge.classList.add('is-open');
@@ -248,8 +239,9 @@
       const res = await fetch(GAS_URL + '?action=status', { method: 'GET' });
       const data = await res.json();
       if (data && data.ok) {
-        const now = data.serverNow || Date.now();
-        const state = now < OPEN_AT ? 'before' : (now > CLOSE_AT ? 'closed' : 'open');
+        serverTimeOffset = Number(data.serverNow) - Date.now();
+        if (!Number.isFinite(serverTimeOffset)) serverTimeOffset = 0;
+        const state = clientWindowState();
         if (state !== windowState) applyWindowState(state);
       }
     } catch (err) { /* 서버 상태 조회 실패 시 클라 시간 기준 유지 */ }
@@ -1256,8 +1248,7 @@
 
   function handleGasError(res) {
     if (res && res.code === 'closed') {
-      // preview=1 로컬 검수 중에는 폼을 닫지 않고 오류만 표시
-      if (!isPreviewMode()) applyWindowState('closed');
+      applyWindowState('closed');
       showErrorPhase(t.srvClosed);
       return;
     }
@@ -1340,26 +1331,17 @@
    * Init
    * ============================================================ */
   applyWindowState(clientWindowState());
-  setInterval(() => { if (windowState === 'open') renderStatusBadge('open'); }, 60000);
-  // preview=1 ではサーバー側の期間チェックでフォームを閉じない
-  if (!isPreviewMode()) checkServerStatus();
-  if (isPreviewMode()) {
-    const badge = $('#statusBadge');
-    if (badge) {
-      badge.classList.add('is-open');
-      badge.textContent = LANG === 'ja'
-        ? 'プレビューモード（受付期間外でもフォーム表示）'
-        : 'Preview mode (form shown outside application period)';
-    }
-    // 言語切替リンクでも preview クエリを維持
-    $$('.kapp-lang-switch a[href]').forEach((a) => {
-      try {
-        const u = new URL(a.getAttribute('href'), location.href);
-        u.searchParams.set('preview', '1');
-        a.setAttribute('href', u.pathname.split('/').pop() + u.search + u.hash);
-      } catch (e) { /* noop */ }
-    });
-  }
+  // Re-evaluate the window so an already-open tab starts accepting applications.
+  setInterval(() => {
+    const state = clientWindowState();
+    if (state !== windowState) applyWindowState(state);
+    if (state === 'open') renderStatusBadge(state);
+  }, 1000);
+  checkServerStatus();
+  setInterval(checkServerStatus, 60000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) checkServerStatus();
+  });
 
   refreshConditionals();
   renderMonthlyPlan();
